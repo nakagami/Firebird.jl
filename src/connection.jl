@@ -26,6 +26,7 @@
 mutable struct Connection <: DBInterface.Connection
     wp::Firebird.WireProtocol
     transaction::Transaction
+    wire_crypt_version::Int
 
     function Connection(
         host::String,
@@ -63,7 +64,7 @@ mutable struct Connection <: DBInterface.Connection
         end
         wp.db_handle = db_handle
         transaction = Transaction(wp)
-        conn = new(wp, transaction)
+        conn = new(wp, transaction, wp.wire_crypt_version)
     end
 
 end

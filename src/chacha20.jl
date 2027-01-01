@@ -29,9 +29,15 @@ mutable struct ChaCha20
     pos::UInt32
     xor_table::Vector{UInt8}
     xor_table_pos::Int
+    counter64::Bool
 
     function ChaCha20(key::Vector{UInt8}, nonce::Vector{UInt8}, pos::Int32)
-        block_bytes::Vector{UInt8} = vcat(sigma, key, int32_to_bytes(pos), nonce)
+        counter64 = length(nonce) == 8
+        @assert length(nonce) == 8 || length(nonce) == 12
+        counter = counter64 ?
+                  vcat(int32_to_bytes(pos), zeros(UInt8, 4)) :
+                  int32_to_bytes(pos)
+        block_bytes::Vector{UInt8} = vcat(sigma, key, counter, nonce)
         @assert length(block_bytes) == 64
 
         block::Vector{UInt32} = []
@@ -40,7 +46,7 @@ mutable struct ChaCha20
         end
         xor_table = chacha20_round_bytes(block)
 
-        new(block, UInt32(pos), xor_table, 1)
+        new(block, UInt32(pos), xor_table, 1, counter64)
     end
 end
 
@@ -106,7 +112,11 @@ function translate(chacha20::ChaCha20, plain::Vector{UInt8})
         append!(enc, xor(plain[i], chacha20.xor_table[chacha20.xor_table_pos]))
         chacha20.xor_table_pos += 1
         if chacha20.xor_table_pos > length(chacha20.xor_table)
+            previous_counter = chacha20.block[13]
             chacha20.block[13] += 1
+            if chacha20.counter64 && previous_counter == typemax(UInt32)
+                chacha20.block[14] += 1
+            end
             chacha20.xor_table = chacha20_round_bytes(chacha20.block)
             chacha20.xor_table_pos = 1
         end

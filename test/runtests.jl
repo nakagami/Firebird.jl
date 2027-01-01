@@ -69,6 +69,9 @@ const TEST_DB_NAME = string(tempname(), ".fdb")
           CONSTRAINT CHECK_A CHECK (a <> 0)
       )""",
     )
+    if get(ENV, "EXPECT_DUAL_WIRE_CRYPT", "0") == "1"
+        @test conn.wire_crypt_version == 2
+    end
     DBInterface.execute(
         conn,
         raw"""
@@ -406,6 +409,43 @@ end
     @test plain == src
 end
 
+@testset "wire crypt negotiation" begin
+    dual_key_data = vcat(
+        UInt8[0, 9], Vector{UInt8}("Symmetric"),
+        UInt8[1, 8], Vector{UInt8}("ChaCha64"),
+        UInt8[3, 17], Vector{UInt8}("ChaCha64\0nonce123"),
+        UInt8[4, 4, 2, 0, 0, 0],
+    )
+    @test Firebird.parse_wire_crypt(dual_key_data) ==
+          ("ChaCha64", Vector{UInt8}("nonce123"), 2)
+
+    legacy_dual_key_data = vcat(
+        UInt8[0, 9], Vector{UInt8}("Symmetric"),
+        UInt8[1, 4], Vector{UInt8}("Arc4"),
+        UInt8[4, 4, 1, 0, 0, 0],
+    )
+    plugin, nonce, version = Firebird.parse_wire_crypt(legacy_dual_key_data)
+    @test (plugin, nonce, version) == ("Arc4", UInt8[], 2)
+
+    legacy_shared_key_data = vcat(
+        UInt8[0, 9], Vector{UInt8}("Symmetric"),
+        UInt8[1, 4], Vector{UInt8}("Arc4"),
+    )
+    plugin, nonce, version = Firebird.parse_wire_crypt(legacy_shared_key_data)
+    @test (plugin, nonce, version) == ("Arc4", UInt8[], 1)
+
+    session_key = collect(UInt8, 0:15)
+    read_key, write_key = Firebird.derive_wire_crypt_keys(session_key, true)
+    @test bytes2hex(read_key) ==
+          "a8a3a36e6502d6298e9f10873dff0145" *
+          "1f55c07f50f964d5b81c2dde4909d1bf"
+    @test bytes2hex(write_key) ==
+          "436507c240a7d4bc9cc2108bbd1d5ab2" *
+          "e1e915405e182abab8aa2629f964e296"
+    @test Firebird.derive_wire_crypt_keys(session_key, false) ==
+          (session_key, session_key)
+end
+
 @testset "chacha20" begin
     session_key =
         hex2bytes("23AD52B15FA7EBDC4672D72289253D95DC9A4324FC369F593FDCC7733AD77617")
@@ -421,6 +461,13 @@ end
     chacha2 = Firebird.ChaCha20(session_key, nonce, Int32(123))
     plain = Firebird.translate(chacha2, enc)
     @test plain == src
+
+    nonce64 = hex2bytes("000000005A5F6C13")
+    chacha64_1 = Firebird.ChaCha20(session_key, nonce64, Int32(0))
+    encrypted64 = Firebird.translate(chacha64_1, src)
+    @test bytes2hex(encrypted64) == "717b44c4a0e5941155cb"
+    chacha64_2 = Firebird.ChaCha20(session_key, nonce64, Int32(0))
+    @test Firebird.translate(chacha64_2, encrypted64) == src
 end
 
 @testset "issue3" begin

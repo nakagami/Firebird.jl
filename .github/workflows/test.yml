@@ -15,6 +15,13 @@ jobs:
       matrix:
         julia-version: ['1.10', '1.11', '1.12', '1.13']
         firebird-version: ['3', '4', '5']
+        include:
+          - firebird-version: '3'
+            expect-dual-wire-crypt: '1'
+          - firebird-version: '4'
+            expect-dual-wire-crypt: '1'
+          - firebird-version: '5'
+            expect-dual-wire-crypt: '1'
 
     services:
       firebird:
@@ -48,4 +55,5 @@ jobs:
       env:
         ISC_USER: SYSDBA
         ISC_PASSWORD: masterkey
+        EXPECT_DUAL_WIRE_CRYPT: ${{ matrix.expect-dual-wire-crypt }}
       run: julia --project -e 'using Pkg;Pkg.test()'
