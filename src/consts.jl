@@ -46,6 +46,7 @@ const CNCT_plugin_name = 8
 const CNCT_login = 9
 const CNCT_plugin_list = 10
 const CNCT_client_crypt = 11
+const CNCT_wirecrypt_version = 12
 
 const DSQL_close = 1
 const DSQL_drop = 2

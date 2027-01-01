@@ -63,17 +63,18 @@ end
 
 function set_crypt_key(
     chan::WireChannel,
-    key::Vector{UInt8},
+    session_key::Vector{UInt8},
     plugin::String,
     nonce::Vector{UInt8},
+    dual::Bool = false,
 )
+    read_key, write_key = derive_wire_crypt_keys(session_key, dual)
     if plugin == "Arc4"
-        chan.in = Arc4(key)
-        chan.out = Arc4(key)
-    elseif plugin == "ChaCha"
-        key = sha256(key)
-        chan.in = ChaCha20(key, nonce, Int32(0))
-        chan.out = ChaCha20(key, nonce, Int32(0))
+        chan.in = Arc4(read_key)
+        chan.out = Arc4(write_key)
+    elseif plugin == "ChaCha" || plugin == "ChaCha64"
+        chan.in = ChaCha20(sha256(read_key), nonce, Int32(0))
+        chan.out = ChaCha20(sha256(write_key), nonce, Int32(0))
     end
 end
 
@@ -123,6 +124,7 @@ mutable struct WireProtocol
 
     accept_plugin_name::String
     auth_data::Vector{UInt8}
+    wire_crypt_version::Int
 
     timezone::String
 
@@ -133,7 +135,7 @@ mutable struct WireProtocol
         port::UInt16,
     )
         chan = WireChannel(host, port)
-        new([], chan, host, port, user, password, -1, -1, -1, -1, -1, 0, "", [], "")
+        new([], chan, host, port, user, password, -1, -1, -1, -1, -1, 0, "", [], 0, "")
     end
 end
 
@@ -232,6 +234,7 @@ function uid(
         plugin_list_name_bytes,
         specific_data,
         UInt8[CNCT_client_crypt, 4, wire_crypt ? 1 : 0, 0, 0, 0],
+        wire_crypt ? UInt8[CNCT_wirecrypt_version, 4, 2, 0, 0, 0] : UInt8[],
         UInt8[CNCT_user, length(sys_user_bytes)],
         sys_user_bytes,
         UInt8[CNCT_host, length(hostname_bytes)],
@@ -334,9 +337,12 @@ function parse_op_response(wp::WireProtocol)::Tuple{Int32,Vector{UInt8},Vector{U
     (h, oid, buf)
 end
 
-function guess_wire_crypt(buf::Vector{UInt8})::Tuple{String,Vector{UInt8}}
+function parse_wire_crypt(
+    buf::Vector{UInt8},
+)::Tuple{String,Vector{UInt8},Int}
     available_plugins = []
     plugin_nonce = []
+    wirecrypt_version = 1
     i = 1
     while i <= length(buf)
         k = buf[i]
@@ -349,19 +355,45 @@ function guess_wire_crypt(buf::Vector{UInt8})::Tuple{String,Vector{UInt8}}
             available_plugins = split(String(v), " ")
         elseif k == 3
             plugin_nonce = push!(plugin_nonce, v)
+        elseif k == 4
+            version = Int(bytes_to_uint32(v))
+            wirecrypt_version = version == 1 ? 2 : version
+        end
+    end
+    if "ChaCha64" in available_plugins
+        for nonce in plugin_nonce
+            if nonce[1:9] == b"ChaCha64\x00"
+                return "ChaCha64", nonce[10:end], wirecrypt_version
+            end
         end
     end
     if "ChaCha" in available_plugins
         for nonce in plugin_nonce
             if nonce[1:7] == b"ChaCha\x00"
-                return "ChaCha", nonce[8:19]
+                return "ChaCha", nonce[8:19], wirecrypt_version
             end
         end
     elseif "Arc4" in available_plugins
-        return "Arc4", []
+        return "Arc4", UInt8[], wirecrypt_version
     end
 
-    "", []
+    "", UInt8[], wirecrypt_version
+end
+
+function guess_wire_crypt(buf::Vector{UInt8})::Tuple{String,Vector{UInt8}}
+    plugin, nonce, _ = parse_wire_crypt(buf)
+    plugin, nonce
+end
+
+function derive_wire_crypt_keys(
+    session_key::Vector{UInt8},
+    dual::Bool,
+)::Tuple{Vector{UInt8},Vector{UInt8}}
+    if !dual
+        return session_key, session_key
+    end
+    sha256(vcat(Vector{UInt8}("ClientDirection"), session_key)),
+    sha256(vcat(Vector{UInt8}("ServerDirection"), session_key))
 end
 
 function parse_connect_response(
@@ -446,14 +478,21 @@ function parse_connect_response(
     if op_code == op_cond_accept
         _op_cont_auth(wp, auth_data, wp.accept_plugin_name, "")
         _, _, buf = _op_response(wp)
-        encrypt_plugin, nonce = guess_wire_crypt(buf)
+        encrypt_plugin, nonce, wirecrypt_version = parse_wire_crypt(buf)
+        wp.wire_crypt_version = min(wirecrypt_version, 2)
     else
         encrypt_plugin = ""
     end
 
     if encrypt_plugin != "" && wire_crypt && session_key != nothing
         _op_crypt(wp, encrypt_plugin)
-        set_crypt_key(wp.chan, session_key, encrypt_plugin, nonce)
+        set_crypt_key(
+            wp.chan,
+            session_key,
+            encrypt_plugin,
+            nonce,
+            wp.wire_crypt_version >= 2,
+        )
         _op_response(wp)
     else
         wp.auth_data = auth_data
